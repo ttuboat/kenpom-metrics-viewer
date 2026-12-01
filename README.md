@@ -1,259 +1,111 @@
-[PROJECT_README.md](https://github.com/user-attachments/files/25373021/PROJECT_README.md)
 # Swish - Basketball Analytics Platform
 
-> **Your AI assistant for this project: Swish 🏀**
+Swish combines KenPom metrics visualization with machine-learning March Madness predictions. Built by Tyson.
 
-## Project Overview
+- **Live site**: https://ttuboat.github.io/kenpom-metrics-viewer/
+- **Backend API**: https://kenpom-metrics-viewer.onrender.com
 
-Swish is a comprehensive basketball analytics platform that combines KenPom metrics visualization with machine learning-powered March Madness predictions. Built by Tyson for analyzing NCAA basketball performance and tournament outcomes.
+## Pages
 
-## What It Does
+All pages live in `public/` (the root `index.html` redirects there).
 
-### 1. **KenPom Season Trends** (`index.html`)
-- Visualizes team metrics throughout the season
-- Shows Adjusted Offense, Adjusted Defense, and Net Rating
-- Historical data (all Sundays) + current ratings (through yesterday)
-- Toggle between raw values and rankings
-- Interactive Chart.js visualizations
-
-### 2. **Team Comparison** (`compare.html`)
-- Side-by-side comparison of two teams
-- Three separate charts (AdjO, AdjD, Net Rating)
-- Same historical + current data approach
-- Rankings toggle
-
-### 3. **March Madness Predictions** (`bracket.html`)
-- AI-powered tournament bracket predictions
-- Ensemble model: Seed Baseline + XGBoost + Neural Network
-- Trained on historical data (2003-2024)
-- Currently shows Final Four + Championship (2025)
-- **TODO**: Expand to full 68-team bracket with ✅/❌ indicators
-
-## Tech Stack
-
-### Frontend
-- **HTML/CSS/JavaScript** - Pure vanilla JS, no frameworks
-- **Chart.js** - Data visualization
-- **GitHub Pages** - Hosting
-- **URL**: https://ttuboat.github.io/kenpom-metrics-viewer/
-
-### Backend
-- **Node.js + Express** - API server
-- **Axios** - HTTP requests to KenPom API
-- **CORS** - Cross-origin handling
-- **Render** - Hosting (free tier)
-- **URL**: https://kenpom-metrics-viewer.onrender.com
-
-### Machine Learning
-- **Python** - Training environment
-- **PyTorch** - Neural network
-- **XGBoost** - Gradient boosting
-- **Kaggle Notebooks** - Training platform (free GPU)
-- **scikit-learn** - Preprocessing, metrics
-- **Pandas/NumPy** - Data manipulation
+| Page | What it does | Data source |
+|---|---|---|
+| `index.html` | Season trends for one team (AdjO, AdjD, Net Rating, raw or ranks) | Backend → KenPom |
+| `compare.html` | Two-team season comparison, three charts | Backend → KenPom |
+| `matchup.html` | Hypothetical matchup between any two teams/seasons, shareable URLs | Backend → KenPom |
+| `conference.html` | Conference-level ratings view | Backend → KenPom |
+| `bracket.html` | Tournament bracket with model predictions | `public/data/` |
+| `predictor.html` | Pick any two teams, see model win probability | `public/data/` |
 
 ## Project Structure
 
 ```
 kenpom-metrics-viewer/
-├── index.html              # Single team trends viewer
-├── compare.html            # Two-team comparison
-├── bracket.html            # Tournament predictions (WIP)
-├── server.js               # Backend API (on Render)
-├── package.json            # Node dependencies
-├── predictions_2025_all_matchups.csv   # ML predictions
-├── teams_2025_with_seeds.csv           # Tournament teams
-└── README.md               # GitHub repo readme
-
-Kaggle:
-└── march_madness_model.ipynb   # ML training notebook
+├── index.html                     # Redirects to public/
+├── public/
+│   ├── *.html                     # Site pages (see above)
+│   └── data/
+│       ├── predictions_{SEASON}.json              # Model predictions (from Kaggle)
+│       ├── teams_{SEASON}.json                    # Kaggle team IDs/names
+│       ├── projected_seeds_{SEASON}.csv/.json     # Bracket Matrix scrape
+│       ├── teams_{SEASON}_with_seeds.csv          # Bracket teams for bracket.html
+│       └── predictions_{SEASON}_all_matchups.csv  # Predictions keyed to bracket IDs
+├── server.js                      # Backend API (Render)
+├── test/server.test.js            # Backend smoke tests (npm test)
+├── scrape_bracket_matrix.py       # Bracket Matrix seed scraper
+├── requirements.txt               # Scraper dependencies
+└── .github/workflows/
+    ├── Bracket Matrix Scraper.yml      # Scrape seeds, rebuild bracket CSVs
+    └── pull-kaggle-predictions.yml     # Pull predictions dataset from Kaggle
 ```
 
-## Deployment Details
+## Backend (`server.js`)
 
-### Frontend (GitHub Pages)
-- **Repository**: https://github.com/ttuboat/kenpom-metrics-viewer
-- **Branch**: main
-- **Deploy from**: / (root)
-- **Custom domain**: None (using ttuboat.github.io)
+Node + Express proxy that keeps `KENPOM_API_KEY` off the client. Hosted on Render (free tier; sleeps after 15 min, first request takes 30–60s).
 
-### Backend (Render)
-- **Service name**: kenpom-metrics-viewer
-- **Type**: Web Service
-- **Environment**: Node
-- **Build Command**: `npm install`
-- **Start Command**: `npm start`
-- **Port**: 10000 (auto-assigned)
-- **Instance**: Free tier (sleeps after 15 min inactivity)
+- **CORS**: allows `https://ttuboat.github.io` and `localhost:3000/5000` only.
+- **Caching**: in-memory. Archive snapshots for past dates are cached 24h; current ratings and today's archive 15 min. Concurrent identical requests share one upstream call. The cache resets when Render sleeps.
+- **Rate limit**: 120 requests/minute per client IP on `/api/*`.
+- **Timeouts**: upstream calls time out after 10s (returns 504).
+- **Startup**: refuses to start if `KENPOM_API_KEY` is missing.
+- Team-name matching is case-insensitive on every route.
 
-**Environment Variables:**
+### Endpoints
+
 ```
-KENPOM_API_KEY=<secret>
+GET /                                                   Health check
+GET /api/archive?d=YYYY-MM-DD&y=YEAR[&team=NAME]        Ratings as of a date
+GET /api/ratings/current?y=YEAR[&team=NAME]             Current ratings
+GET /api/team/:teamName?date=YYYY-MM-DD&year=YEAR       One team as of a date (used by index/compare)
 ```
 
-## API Documentation
+### Render settings
 
-### Backend Endpoints
+- Build: `npm install` · Start: `npm start` · Node ≥ 20
+- Environment: `KENPOM_API_KEY=<secret>`
 
-**1. Health Check**
-```
-GET /
-Returns: { status: 'KenPom API Backend is running' }
-```
+## Data Pipeline
 
-**2. Archive Data (Historical)**
-```
-GET /api/archive?d=YYYY-MM-DD&y=YEAR&team=TEAM_NAME
-Returns: KenPom data for specific date
-```
+Both workflows are manual (`workflow_dispatch`); the scraper's daily schedule is commented out for the offseason.
 
-**3. Current Ratings**
-```
-GET /api/ratings/current?y=YEAR&team=TEAM_NAME
-Returns: Latest KenPom ratings (updated overnight)
-```
+1. **Pull Predictions from Kaggle** downloads `predictions_{SEASON}.json` and `teams_{SEASON}.json` from the Kaggle dataset into `public/data/`.
+2. **Bracket Matrix Scraper** scrapes projected seeds into `public/data/`, builds `teams_{SEASON}_with_seeds.csv`, and remaps predictions to bracket IDs in `predictions_{SEASON}_all_matchups.csv` (using the `bm_to_kaggle` name map).
 
-**4. Team Data (Legacy)**
-```
-GET /api/team/:teamName?date=YYYY-MM-DD&year=YEAR
-Returns: Team data for specific date
-```
-
-### KenPom API Integration
-- **Base URL**: https://kenpom.com/api.php
-- **Auth**: Bearer token
-- **Endpoints Used**: 
-  - `archive` - Historical data by date
-  - `ratings` - Current season ratings
-
-**Key Field Mappings:**
-- `AdjOE` → Adjusted Offensive Efficiency
-- `AdjDE` → Adjusted Defensive Efficiency  
-- `AdjEM` → Adjusted Efficiency Margin (Net Rating)
-- `RankAdjOE/DE/EM` → Rankings for each metric
-- `TeamName` → Team identifier
-
-## Machine Learning Model
-
-### Architecture
-**Ensemble of 3 models:**
-1. **Seed Baseline** - Simple logistic function based on seed difference
-2. **XGBoost** - Gradient boosting on tabular features
-3. **Neural Network** - 4-layer PyTorch network with dropout
-
-**Final prediction** = Weighted average (optimized via grid search)
-
-### Features
-- **Four Factors**: eFG%, TOV%, ORB%, FT Rate (offense + defense)
-- **Efficiency Metrics**: AdjO, AdjD, AdjEM
-- **Seeds**: Tournament seeding, seed differential
-- **Momentum**: Last 10 games performance trends
-- **Consistency**: Standard deviation of recent performance
-
-### Training Data
-- **Years**: 2003-2024 (22 seasons)
-- **Games**: ~500 tournament games
-- **Validation**: Temporal split (last 3 seasons for testing)
-
-### Performance
-- **Test Log Loss**: 0.574 (competitive with Kaggle submissions)
-- **2025 Predictions**: 
-  - ✅ Correctly predicted both finalists (Florida, Houston)
-  - ❌ Predicted Houston to win (58.7%), Florida won (65-63)
-  - Overall very close call!
-
-## Current Status
-
-### ✅ Completed
-- KenPom season trends visualization
-- Team comparison tool
-- Backend API with CORS handling
-- Historical + current data fetching
-- ML model training and evaluation
-- Basic bracket visualization (Final Four)
-- CSV exports of predictions
-
-### 🚧 In Progress
-- Full 68-team bracket visualization
-- Correct/incorrect prediction markers (✅/❌)
-
-### 📋 TODO
-- [ ] Expand bracket to show all 67 games
-- [ ] Add visual indicators for prediction accuracy
-- [ ] Calculate and display overall bracket score
-- [ ] Add manual override functionality for predictions
-- [ ] Mobile responsive improvements for bracket
-- [ ] Add region-by-region views
-- [ ] Export bracket as image/PDF
-- [ ] Prepare for 2026 tournament predictions
-
-## Development Notes
-
-### Data Flow
-1. User selects team(s) and season
-2. Frontend calculates all Sundays in season (Nov-Mar)
-3. For each Sunday: Frontend → Render backend → KenPom API
-4. Backend filters for specific team, returns to frontend
-5. Frontend also fetches "current" ratings (yesterday's data)
-6. All data aggregated and visualized with Chart.js
-
-### Key Lessons Learned
-- KenPom API uses ending year (2024-25 season = `y=2025`)
-- KenPom updates overnight, so "current" = yesterday's data
-- Render free tier sleeps after 15min inactivity (30-60s wake time)
-- CORS origin must match GitHub Pages URL exactly
-- Team names must match KenPom's format exactly (case-sensitive)
-- Archive endpoint uses `d` parameter, not `archivedD`
-
-### Common Issues & Solutions
-
-**Problem**: CORS errors
-**Solution**: Check `server.js` origin matches `https://ttuboat.github.io`
-
-**Problem**: 404 on current ratings
-**Solution**: Use archive endpoint with yesterday's date instead
-
-**Problem**: No data for 2026 season
-**Solution**: Check if year parameter is correct (2026 for 2025-26 season)
-
-**Problem**: Render backend timeout
-**Solution**: First request after sleep takes 30-60s (expected behavior)
-
-## Quick Start for New Sessions
-
-1. **Frontend changes**: Edit in GitHub, auto-deploys to Pages
-2. **Backend changes**: Push to GitHub, Render auto-deploys (2-3 min)
-3. **Test locally**: `npm start` → http://localhost:10000
-4. **ML changes**: Edit Kaggle notebook, download CSVs, upload to GitHub
-
-## Useful Commands
+Run the scraper locally:
 
 ```bash
-# Run backend locally
-npm install
-npm start
-
-# Test API endpoint
-curl https://kenpom-metrics-viewer.onrender.com/api/ratings/current?y=2026
-
-# Check Render logs
-# Go to dashboard.render.com → kenpom-metrics-viewer → Logs
+pip install -r requirements.txt
+python scrape_bracket_matrix.py --season 2027 --out-dir public/data --debug
 ```
 
-## Links
+`--debug` always writes the fetched page to `debug_page.html` (it is also written automatically when no teams can be extracted).
 
-- **Live Site**: https://ttuboat.github.io/kenpom-metrics-viewer/
-- **GitHub Repo**: https://github.com/ttuboat/kenpom-metrics-viewer
-- **Backend API**: https://kenpom-metrics-viewer.onrender.com
-- **Render Dashboard**: https://dashboard.render.com
-- **Kaggle Notebook**: [User's Kaggle account - notebook name TBD]
+### Changing seasons
 
-## Contact
+The season year (KenPom convention: 2026–27 season = `2027`) is set in four places:
 
-**Developer**: Tyson
-**AI Assistant**: Swish 🏀
+- `env.SEASON` in both workflow files
+- `const SEASON` in `public/bracket.html` and `public/predictor.html`
 
----
+The KenPom pages (`index`, `compare`, `matchup`, `conference`) work out the current season from today's date.
 
-**Last Updated**: February 12, 2026
-**Version**: 1.0 (Initial release with trends + comparison + basic bracket)
+## Machine Learning
+
+Ensemble of a seed baseline, XGBoost, and LightGBM, trained on 2003–2025 tournament data in Kaggle notebooks (men's and women's models kept separate). Kaggle submissions are scored on Brier score; predictions are clipped to [0.025, 0.975]. The combined submission notebook also writes the men's `predictions_{SEASON}.json` used by the site.
+
+## Development
+
+```bash
+npm install
+npm test          # backend smoke tests (KenPom is stubbed)
+npm start         # http://localhost:10000 (needs KENPOM_API_KEY in .env)
+```
+
+Frontend changes deploy to GitHub Pages on push to `main`; backend changes auto-deploy on Render (2–3 min).
+
+### Things to remember
+
+- KenPom uses the ending year (`y=2026` = 2025–26 season) and updates overnight, so "current" means through yesterday.
+- The archive endpoint takes `d`, not `archivedD`.
+- Name mismatches between Bracket Matrix and Kaggle are the usual cause of 50/50 predictions; extend `bm_to_kaggle` in the scraper workflow when the "UNMATCHED bracket teams" warning appears.

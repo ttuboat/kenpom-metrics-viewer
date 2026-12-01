@@ -3,210 +3,191 @@ const cors = require('cors');
 const axios = require('axios');
 require('dotenv').config();
 
-const app = express();
 const PORT = process.env.PORT || 10000;
-
-// OPTION 1: Simple CORS - Allow all origins (easiest to verify)
-// Uncomment this to test if it works:
- app.use(cors());
-
-// OPTION 2: Explicit CORS configuration (more secure)
-const corsOptions = {
-    origin: function (origin, callback) {
-        const allowedOrigins = [
-            'https://ttuboat.github.io',
-            'http://localhost:3000',
-            'http://localhost:5000'
-        ];
-        
-        // Allow requests with no origin (like mobile apps or curl)
-        if (!origin) return callback(null, true);
-        
-        if (allowedOrigins.indexOf(origin) !== -1) {
-            callback(null, true);
-        } else {
-            console.log('Blocked origin:', origin);
-            callback(new Error('Not allowed by CORS'));
-        }
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
-};
-
-app.use(cors(corsOptions));
-
-// FALLBACK: Manual CORS headers (in case cors package fails)
-app.use((req, res, next) => {
-    const origin = req.headers.origin;
-    const allowedOrigins = [
-        'https://ttuboat.github.io',
-        'http://localhost:3000'
-    ];
-    
-    if (allowedOrigins.includes(origin)) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-        res.setHeader('Access-Control-Allow-Credentials', 'true');
-    }
-    
-    // Handle preflight
-    if (req.method === 'OPTIONS') {
-        return res.status(200).end();
-    }
-    
-    console.log(`Request from origin: ${origin || 'undefined'}`);
-    next();
-});
-
-app.use(express.json());
-
 const KENPOM_API_BASE = 'https://kenpom.com/api.php';
 const API_KEY = process.env.KENPOM_API_KEY;
 
-// Health check endpoint
+const UPSTREAM_TIMEOUT_MS = 10000;
+const CACHE_TTL_PAST_MS = 24 * 60 * 60 * 1000;   // archive snapshots for past dates don't change
+const CACHE_TTL_LIVE_MS = 15 * 60 * 1000;        // current ratings / today's archive
+const CACHE_MAX_ENTRIES = 500;
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT_MAX = 120;                      // a two-team season comparison is ~45 calls
+
+const ALLOWED_ORIGINS = [
+    'https://ttuboat.github.io',
+    'http://localhost:3000',
+    'http://localhost:5000'
+];
+
+const app = express();
+
+// Render sits behind a proxy; without this every visitor shares one IP for rate limiting.
+app.set('trust proxy', 1);
+
+app.use(cors({
+    // Requests with no Origin (curl, server-to-server) are allowed; browsers on other sites
+    // get no CORS headers and are blocked client-side.
+    origin: (origin, callback) => callback(null, !origin || ALLOWED_ORIGINS.includes(origin)),
+    methods: ['GET', 'OPTIONS']
+}));
+
+// ---------------------------------------------------------------------------
+// Rate limiting (fixed window, per client IP)
+// ---------------------------------------------------------------------------
+const rateBuckets = new Map();
+
+function rateLimit(req, res, next) {
+    const now = Date.now();
+    const key = req.ip;
+    let bucket = rateBuckets.get(key);
+    if (!bucket || now >= bucket.resetAt) {
+        bucket = { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
+        rateBuckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > RATE_LIMIT_MAX) {
+        res.set('Retry-After', String(Math.ceil((bucket.resetAt - now) / 1000)));
+        return res.status(429).json({ error: 'Too many requests, slow down' });
+    }
+    next();
+}
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [key, bucket] of rateBuckets) {
+        if (now >= bucket.resetAt) rateBuckets.delete(key);
+    }
+}, RATE_LIMIT_WINDOW_MS).unref();
+
+app.use('/api', rateLimit);
+
+// ---------------------------------------------------------------------------
+// KenPom client with in-memory TTL cache and in-flight de-duplication
+// ---------------------------------------------------------------------------
+const cache = new Map();
+
+function todayISO() {
+    return new Date().toISOString().slice(0, 10);
+}
+
+function ttlFor(params) {
+    if (params.endpoint === 'archive' && params.d < todayISO()) return CACHE_TTL_PAST_MS;
+    return CACHE_TTL_LIVE_MS;
+}
+
+function fetchKenPom(params) {
+    const key = JSON.stringify(params);
+    const hit = cache.get(key);
+    if (hit && hit.expiresAt > Date.now()) return hit.promise;
+
+    const promise = axios.get(KENPOM_API_BASE, {
+        params,
+        headers: { Authorization: `Bearer ${API_KEY}` },
+        timeout: UPSTREAM_TIMEOUT_MS
+    }).then(response => {
+        if (!Array.isArray(response.data)) {
+            const err = new Error('Unexpected response shape from KenPom');
+            err.badShape = true;
+            throw err;
+        }
+        return response.data;
+    });
+
+    cache.delete(key);
+    cache.set(key, { promise, expiresAt: Date.now() + ttlFor(params) });
+    if (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
+
+    // Never keep failures around
+    promise.catch(() => {
+        if (cache.get(key)?.promise === promise) cache.delete(key);
+    });
+
+    return promise;
+}
+
+function findTeam(rows, teamName) {
+    const target = String(teamName).trim().toLowerCase();
+    return rows.find(t => t.TeamName && t.TeamName.trim().toLowerCase() === target);
+}
+
+function sendUpstreamError(res, error) {
+    console.error('KenPom API error:', error.message);
+    if (error.response) {
+        return res.status(error.response.status).json({
+            error: 'KenPom API error',
+            details: error.response.data
+        });
+    }
+    if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+        return res.status(504).json({ error: 'KenPom API timed out' });
+    }
+    if (error.badShape) {
+        return res.status(502).json({ error: error.message });
+    }
+    return res.status(500).json({ error: 'Server error' });
+}
+
+// Shared handler: fetch a KenPom dataset, optionally narrow it to one team.
+async function respond(res, params, team, notFoundMessage) {
+    try {
+        const rows = await fetchKenPom(params);
+        if (!team) return res.json(rows);
+        const teamData = findTeam(rows, team);
+        if (!teamData) return res.status(404).json({ error: notFoundMessage });
+        return res.json(teamData);
+    } catch (error) {
+        return sendUpstreamError(res, error);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
 app.get('/', (req, res) => {
-    res.json({ 
+    res.json({
         status: 'KenPom API Backend is running',
-        version: '2.1-cors-double-fixed',
-        corsEnabled: true,
+        version: '3.0',
         timestamp: new Date().toISOString()
     });
 });
 
-// Get archive data for a specific date
-app.get('/api/archive', async (req, res) => {
-    try {
-        const { d, y, team } = req.query;
-        
-        if (!d || !y) {
-            return res.status(400).json({ error: 'Date (d) and year (y) are required' });
-        }
-
-        const url = `${KENPOM_API_BASE}?endpoint=archive&d=${d}&y=${y}`;
-        
-        const response = await axios.get(url, {
-            headers: {
-                'Authorization': `Bearer ${API_KEY}`
-            }
-        });
-
-        // If team is specified, filter for that team
-        if (team) {
-            const teamData = response.data.find(t => t.TeamName === team);
-            if (!teamData) {
-                return res.status(404).json({ error: 'Team not found' });
-            }
-            return res.json(teamData);
-        }
-
-        res.json(response.data);
-        
-    } catch (error) {
-        console.error('KenPom API Error:', error.message);
-        
-        if (error.response) {
-            res.status(error.response.status).json({ 
-                error: 'KenPom API error',
-                details: error.response.data 
-            });
-        } else {
-            res.status(500).json({ error: 'Server error' });
-        }
+// Archive ratings for a specific date
+app.get('/api/archive', (req, res) => {
+    const { d, y, team } = req.query;
+    if (!d || !y) {
+        return res.status(400).json({ error: 'Date (d) and year (y) are required' });
     }
+    return respond(res, { endpoint: 'archive', d, y }, team, 'Team not found');
 });
 
-// New endpoint for current ratings (not archived)
-app.get('/api/ratings/current', async (req, res) => {
-    try {
-        const { y, team } = req.query;
-        
-        if (!y) {
-            return res.status(400).json({ error: 'Year (y) is required' });
-        }
-
-        // Build URL for current ratings endpoint (don't filter by team in the API call)
-        const url = `${KENPOM_API_BASE}?endpoint=ratings&y=${y}`;
-        
-        const response = await axios.get(url, {
-            headers: {
-                'Authorization': `Bearer ${API_KEY}`
-            }
-        });
-
-        // If team is specified, filter for that team by NAME
-        if (team) {
-            const teamData = response.data.find(t => 
-                t.TeamName && t.TeamName.toLowerCase() === decodeURIComponent(team).toLowerCase()
-            );
-            
-            if (!teamData) {
-                return res.status(404).json({ error: 'Team not found in current ratings' });
-            }
-            
-            return res.json(teamData);
-        }
-
-        res.json(response.data);
-        
-    } catch (error) {
-        console.error('KenPom Ratings API Error:', error.message);
-        
-        if (error.response) {
-            res.status(error.response.status).json({ 
-                error: 'KenPom API error',
-                details: error.response.data 
-            });
-        } else {
-            res.status(500).json({ error: 'Server error' });
-        }
+// Current ratings
+app.get('/api/ratings/current', (req, res) => {
+    const { y, team } = req.query;
+    if (!y) {
+        return res.status(400).json({ error: 'Year (y) is required' });
     }
+    return respond(res, { endpoint: 'ratings', y }, team, 'Team not found in current ratings');
 });
 
-// Get team data for a specific date (legacy endpoint)
-app.get('/api/team/:teamName', async (req, res) => {
-    try {
-        const { teamName } = req.params;
-        const { date, year } = req.query;
-        
-        if (!date || !year) {
-            return res.status(400).json({ error: 'Date and year are required' });
-        }
-
-        const url = `${KENPOM_API_BASE}?endpoint=archive&d=${date}&y=${year}`;
-        
-        const response = await axios.get(url, {
-            headers: {
-                'Authorization': `Bearer ${API_KEY}`
-            }
-        });
-
-        const teamData = response.data.find(t => 
-            t.TeamName && t.TeamName.toLowerCase() === decodeURIComponent(teamName).toLowerCase()
-        );
-
-        if (!teamData) {
-            return res.status(404).json({ error: 'Team not found' });
-        }
-
-        res.json(teamData);
-        
-    } catch (error) {
-        console.error('KenPom API Error:', error.message);
-        
-        if (error.response) {
-            res.status(error.response.status).json({ 
-                error: 'KenPom API error',
-                details: error.response.data 
-            });
-        } else {
-            res.status(500).json({ error: 'Server error' });
-        }
+// One team on a specific date (used by index.html and compare.html season trends)
+app.get('/api/team/:teamName', (req, res) => {
+    const { date, year } = req.query;
+    if (!date || !year) {
+        return res.status(400).json({ error: 'Date and year are required' });
     }
+    return respond(res, { endpoint: 'archive', d: date, y: year }, req.params.teamName, 'Team not found');
 });
 
-app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
-    console.log(`CORS enabled for: https://ttuboat.github.io`);
-});
+if (require.main === module) {
+    if (!API_KEY) {
+        console.error('KENPOM_API_KEY is not set. Refusing to start.');
+        process.exit(1);
+    }
+    app.listen(PORT, () => {
+        console.log(`Server running on port ${PORT}`);
+        console.log(`CORS allowed origins: ${ALLOWED_ORIGINS.join(', ')}`);
+    });
+}
+
+module.exports = { app, fetchKenPom, findTeam, cache };

@@ -371,15 +371,19 @@
     </div>
     
     <script>
+        // Season year for data files. Keep in sync with SEASON in the GitHub Actions workflows.
+        const SEASON = 2026;
+        document.title = `Matchup Predictor - March Madness ${SEASON}`;
+
         let predictions = {};
         let teams = [];
         
         async function loadData() {
             try {
-                const predResponse = await fetch('./data/predictions_2026.json');
+                const predResponse = await fetch(`./data/predictions_${SEASON}.json`);
                 predictions = await predResponse.json();
                 
-                const teamsResponse = await fetch('./data/teams_2026.json');
+                const teamsResponse = await fetch(`./data/teams_${SEASON}.json`);
                 teams = await teamsResponse.json();
                 
                 populateDropdowns();

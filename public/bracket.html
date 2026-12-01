@@ -370,7 +370,7 @@
 </head>
 <body>
     <div class="container">
-        <h1>🏀 March Madness 2026 Predictions</h1>
+        <h1>🏀 March Madness <span class="season-label">2026</span> Predictions</h1>
         <p class="subtitle">AI-Powered Bracket Predictions | Ensemble Model</p>
 
         <div class="nav-links">
@@ -388,7 +388,7 @@
 
         <div class="about-section">
             <h3>About This Bracket</h3>
-            <p>This bracket shows AI predictions for the 2026 NCAA Tournament based on an ensemble model trained on historical tournament data (2003-2025). The model uses Four Factors, efficiency metrics, momentum indicators, and seed information to predict game outcomes. Teams and regions reflect the official 2026 tournament bracket.</p>
+            <p>This bracket shows AI predictions for the <span class="season-label">2026</span> NCAA Tournament based on an ensemble model trained on historical tournament data (2003-<span class="training-end">2025</span>). The model uses Four Factors, efficiency metrics, momentum indicators, and seed information to predict game outcomes. Teams and regions reflect the official <span class="season-label">2026</span> tournament bracket.</p>
             <p style="margin-top: 10px; font-size: 0.9em; color: #888;">
                 <strong>Note:</strong> Play-in (First Four) games are resolved using model predictions. The predicted winner advances into the main bracket.
             </p>
@@ -402,8 +402,13 @@
 
     <script>
     // Configuration
-    const PREDICTIONS_URL = './data/predictions_2026.json';
-    const TEAMS_URL = './data/teams_2026_with_seeds.csv';
+    // Season year for data files. Keep in sync with SEASON in the GitHub Actions workflows.
+    const SEASON = 2026;
+    const PREDICTIONS_URL = `./data/predictions_${SEASON}.json`;
+    const TEAMS_URL = `./data/teams_${SEASON}_with_seeds.csv`;
+    document.title = `March Madness ${SEASON} Predictions`;
+    document.querySelectorAll('.season-label').forEach(el => el.textContent = SEASON);
+    document.querySelectorAll('.training-end').forEach(el => el.textContent = SEASON - 1);
 
     let predictions = {};
     let teams = {};

@@ -4,6 +4,10 @@ on:
   # Manual trigger
   workflow_dispatch:
 
+# Season year for all data files. Keep in sync with Bracket Matrix Scraper.yml.
+env:
+  SEASON: '2026'
+
 jobs:
   pull-predictions:
     runs-on: ubuntu-latest
@@ -46,34 +50,34 @@ jobs:
           mkdir -p public/data
           
           # Copy predictions JSON
-          if [ -f ./kaggle_output/predictions_2026.json ]; then
-            cp ./kaggle_output/predictions_2026.json public/data/predictions_2026.json
-            echo "✓ Updated predictions_2026.json"
+          if [ -f ./kaggle_output/predictions_${SEASON}.json ]; then
+            cp ./kaggle_output/predictions_${SEASON}.json public/data/predictions_${SEASON}.json
+            echo "✓ Updated predictions_${SEASON}.json"
           else
-            echo "❌ predictions_2026.json not found in dataset!"
+            echo "❌ predictions_${SEASON}.json not found in dataset!"
             echo "Available files:"
             find ./kaggle_output/ -type f
             exit 1
           fi
           
           # Copy teams JSON if present
-          if [ -f ./kaggle_output/teams_2026.json ]; then
-            cp ./kaggle_output/teams_2026.json public/data/teams_2026.json
-            echo "✓ Updated teams_2026.json"
+          if [ -f ./kaggle_output/teams_${SEASON}.json ]; then
+            cp ./kaggle_output/teams_${SEASON}.json public/data/teams_${SEASON}.json
+            echo "✓ Updated teams_${SEASON}.json"
           fi
           
           # Show file sizes
           echo ""
           echo "Updated files:"
-          ls -lh public/data/predictions_2026.json public/data/teams_2026.json 2>/dev/null
+          ls -lh public/data/predictions_${SEASON}.json public/data/teams_${SEASON}.json 2>/dev/null
       
       - name: 💾 Commit and push
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           
-          git add public/data/predictions_2026.json
-          git add public/data/teams_2026.json 2>/dev/null || true
+          git add public/data/predictions_${SEASON}.json
+          git add public/data/teams_${SEASON}.json 2>/dev/null || true
           
           git commit -m "🤖 Update predictions from Kaggle ($(date +'%Y-%m-%d %H:%M'))" || echo "No changes to commit"
           git push || echo "Nothing to push"
@@ -83,8 +87,8 @@ jobs:
           echo "================================"
           echo "Prediction Update Summary"
           echo "================================"
-          if [ -f public/data/predictions_2026.json ]; then
-            MATCHUPS=$(python3 -c "import json; d=json.load(open('public/data/predictions_2026.json')); print(len(d))")
-            echo "✓ predictions_2026.json: ${MATCHUPS} matchups"
+          if [ -f public/data/predictions_${SEASON}.json ]; then
+            MATCHUPS=$(python3 -c "import json; d=json.load(open('public/data/predictions_${SEASON}.json')); print(len(d))")
+            echo "✓ predictions_${SEASON}.json: ${MATCHUPS} matchups"
           fi
           echo "================================"
