@@ -8,6 +8,11 @@ on:
   # Allows manual triggering from GitHub Actions tab
   workflow_dispatch:
 
+# Season year for all data files (KenPom convention: 2026-27 season = 2027).
+# Bump this together with SEASON in pull-kaggle-predictions.yml, bracket.html and predictor.html.
+env:
+  SEASON: '2026'
+
 jobs:
   scrape-and-update:
     runs-on: ubuntu-latest
@@ -24,83 +29,45 @@ jobs:
       - name: 📦 Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests beautifulsoup4 pandas lxml html5lib
+          pip install -r requirements.txt
       
       - name: 🔍 Scrape Bracket Matrix
         run: |
-          python scrape_bracket_matrix.py
-          
-          # Debug: Show what files were created
-          echo ""
-          echo "Files created by scraper:"
-          ls -lh projected_seeds_2026.* 2>/dev/null || echo "No projected_seeds files found"
-          echo ""
+          python scrape_bracket_matrix.py --season "$SEASON" --out-dir public/data
+          ls -lh public/data/projected_seeds_${SEASON}.*
       
-      - name: 📂 Prepare data files
+      - name: 📂 Build teams CSV for bracket page
         run: |
-          # Create public/data directory if it doesn't exist
-          mkdir -p public/data
-          
-          # Check if scraper created the files
-          echo "Checking for generated files..."
-          ls -la projected_seeds_2026.* || echo "⚠️ No seed files found!"
-          
-          # Transform the seeds CSV to the format bracket.html expects
-          if [ -f projected_seeds_2026.csv ]; then
-            python -c "
+          python3 << 'PYEOF'
+          import os
           import pandas as pd
           
-          # Load the scraper's CSV
-          df = pd.read_csv('projected_seeds_2026.csv')
-          
-          # Rename columns to what bracket.html expects
-          # Scraper has: team, seed, seed_str
-          # Bracket wants: team_id, team_name, seed
-          
-          # Generate team IDs (just sequential numbers)
+          season = os.environ['SEASON']
+          # Scraper has: team, seed, seed_str -> bracket.html wants: team_id, team_name, seed
+          df = pd.read_csv(f'public/data/projected_seeds_{season}.csv')
           df['team_id'] = range(1, len(df) + 1)
-          
-          # Rename 'team' to 'team_name'
           df['team_name'] = df['team']
-          
-          # Keep 'seed' as is
-          
-          # Select only the columns bracket.html needs
-          df_output = df[['team_id', 'team_name', 'seed']]
-          
-          # Save to correct location
-          df_output.to_csv('public/data/teams_2026_with_seeds.csv', index=False)
-          print(f'✓ Transformed seeds CSV: {len(df_output)} teams')
-          "
-                      echo "✓ Created teams_2026_with_seeds.csv"
-                    else
-                      echo "❌ ERROR: projected_seeds_2026.csv not found!"
-                      exit 1
-                    fi
-                    
-                    # Copy JSON if it exists
-                    if [ -f projected_seeds_2026.json ]; then
-                      cp projected_seeds_2026.json public/data/
-                      echo "✓ Copied seeds JSON to public/data/"
-                    else
-                      echo "⚠️ WARNING: projected_seeds_2026.json not found"
-                    fi
+          df[['team_id', 'team_name', 'seed']].to_csv(f'public/data/teams_{season}_with_seeds.csv', index=False)
+          print(f'✓ Transformed seeds CSV: {len(df)} teams')
+          PYEOF
       
       - name: 🔄 Convert predictions JSON to CSV with correct team IDs
         run: |
           python3 << 'PYEOF'
           import json
+          import os
           import pandas as pd
           
+          SEASON = os.environ['SEASON']
           print('Loading predictions JSON...')
-          with open('public/data/predictions_2026.json') as f:
+          with open(f'public/data/predictions_{SEASON}.json') as f:
               preds = json.load(f)
           
           print('Loading teams CSV to get ID mapping...')
-          teams_df = pd.read_csv('public/data/teams_2026_with_seeds.csv')
+          teams_df = pd.read_csv(f'public/data/teams_{SEASON}_with_seeds.csv')
           
           # Load original teams JSON (uses Kaggle IDs and Kaggle names)
-          with open('public/data/teams_2026.json') as f:
+          with open(f'public/data/teams_{SEASON}.json') as f:
               teams_json = json.load(f)
           
           # Kaggle ID -> Kaggle name
@@ -275,6 +242,9 @@ jobs:
               'Queens': 'Queens NC',
               'Albany': 'SUNY Albany',
               'Charleston': 'Col Charleston',
+              'Pennsylvania': 'Penn',
+              'Kennesaw State': 'Kennesaw',
+              'Prairie View A&M': 'Prairie View',
           }
           
           # ============================================================
@@ -328,7 +298,7 @@ jobs:
               
               if new_team1_id and new_team2_id:
                   row = {
-                      'matchup_id': f'2026_{new_team1_id}_{new_team2_id}',
+                      'matchup_id': f'{SEASON}_{new_team1_id}_{new_team2_id}',
                       'team1_id': new_team1_id,
                       'team1_name': team1_kaggle,
                       'team1_seed': pred_data.get('team1_seed'),
@@ -346,7 +316,7 @@ jobs:
                       unmapped_kaggle.add(team2_kaggle)
           
           df = pd.DataFrame(rows)
-          df.to_csv('public/data/predictions_2026_all_matchups.csv', index=False)
+          df.to_csv(f'public/data/predictions_{SEASON}_all_matchups.csv', index=False)
           print(f'✓ Created predictions CSV with {len(df)} matchups using remapped IDs')
           print(f'Sample: {list(zip(df["team1_id"].head(3), df["team1_name"].head(3)))}')
           
@@ -368,10 +338,9 @@ jobs:
           git config --local user.name "github-actions[bot]"
           
           # Add all generated files
-          git add -f projected_seeds_2026.csv projected_seeds_2026.json
-          git add -f public/data/teams_2026_with_seeds.csv
-          git add -f public/data/predictions_2026_all_matchups.csv
-          git add -f public/data/projected_seeds_2026.json
+          git add public/data/projected_seeds_${SEASON}.csv public/data/projected_seeds_${SEASON}.json
+          git add public/data/teams_${SEASON}_with_seeds.csv
+          git add public/data/predictions_${SEASON}_all_matchups.csv
           
           # Commit (use || true to not fail if nothing to commit)
           git commit -m "🤖 Auto-update: Bracket data ($(date +'%Y-%m-%d %H:%M'))" || echo "No changes to commit"
@@ -386,12 +355,12 @@ jobs:
           echo "================================"
           echo ""
           echo "Files created/updated:"
-          ls -lh projected_seeds_2026.* public/data/teams_2026_with_seeds.csv public/data/predictions_2026_all_matchups.csv 2>/dev/null || echo "Some files not found"
+          ls -lh public/data/projected_seeds_${SEASON}.* public/data/teams_${SEASON}_with_seeds.csv public/data/predictions_${SEASON}_all_matchups.csv 2>/dev/null || echo "Some files not found"
           echo ""
-          if [ -f public/data/teams_2026_with_seeds.csv ]; then
+          if [ -f public/data/teams_${SEASON}_with_seeds.csv ]; then
             echo "✓ Teams CSV ready for bracket page"
           fi
-          if [ -f public/data/predictions_2026_all_matchups.csv ]; then
+          if [ -f public/data/predictions_${SEASON}_all_matchups.csv ]; then
             echo "✓ Predictions CSV ready for bracket page"
           fi
       
@@ -401,8 +370,9 @@ jobs:
         with:
           name: bracket-data
           path: |
-            projected_seeds_2026.csv
-            projected_seeds_2026.json
-            public/data/teams_2026_with_seeds.csv
-            public/data/predictions_2026_all_matchups.csv
+            public/data/projected_seeds_${{ env.SEASON }}.csv
+            public/data/projected_seeds_${{ env.SEASON }}.json
+            public/data/teams_${{ env.SEASON }}_with_seeds.csv
+            public/data/predictions_${{ env.SEASON }}_all_matchups.csv
+            debug_page.html
           retention-days: 7

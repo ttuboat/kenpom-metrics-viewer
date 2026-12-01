@@ -1,8 +1,16 @@
 """
-Bracket Matrix Scraper - Daily Seed Updates (IMPROVED)
-Scrapes bracketmatrix.com for projected 2026 tournament seeds
+Bracket Matrix Scraper - Daily Seed Updates
+Scrapes bracketmatrix.com for projected NCAA tournament seeds.
+
+Usage:
+    python scrape_bracket_matrix.py --season 2027 [--out-dir public/data] [--debug]
+
+Season defaults to the SEASON environment variable, else the season in progress
+(KenPom convention: the 2026-27 season is 2027).
 """
 
+import argparse
+import os
 import requests
 from bs4 import BeautifulSoup
 import pandas as pd
@@ -12,17 +20,41 @@ import sys
 import urllib3
 import re
 
-# Suppress SSL warnings (needed for bracketmatrix.com)
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+BRACKET_MATRIX_URL = "https://bracketmatrix.com/"
+DEBUG_FILE = "debug_page.html"
 
-def scrape_bracket_matrix():
+
+def default_season():
+    if os.environ.get("SEASON"):
+        return int(os.environ["SEASON"])
+    now = datetime.now()
+    return now.year + 1 if now.month >= 10 else now.year
+
+
+def fetch_page(url, headers):
+    """Fetch with SSL verification; fall back to unverified only if the cert check fails."""
+    try:
+        return requests.get(url, headers=headers, timeout=10)
+    except requests.exceptions.SSLError as e:
+        print(f"⚠️ SSL verification failed ({e}); retrying without verification")
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        return requests.get(url, headers=headers, timeout=10, verify=False)
+
+
+def write_debug_page(soup):
+    with open(DEBUG_FILE, 'w', encoding='utf-8') as f:
+        f.write(soup.prettify())
+    print(f"✓ Saved debug HTML to {DEBUG_FILE}")
+
+
+def scrape_bracket_matrix(debug=False):
     """
     Scrape Bracket Matrix for current seed projections
     Returns DataFrame with team names and projected seeds
     """
     print("🏀 Starting Bracket Matrix scraper...")
     
-    url = "https://bracketmatrix.com/"
+    url = BRACKET_MATRIX_URL
     
     try:
         # Fetch the page
@@ -30,7 +62,7 @@ def scrape_bracket_matrix():
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         }
-        response = requests.get(url, headers=headers, timeout=10, verify=False)
+        response = fetch_page(url, headers)
         response.raise_for_status()
         
         print(f"✓ Page fetched successfully (Status: {response.status_code})")
@@ -38,10 +70,8 @@ def scrape_bracket_matrix():
         # Parse HTML
         soup = BeautifulSoup(response.content, 'html.parser')
         
-        # Save HTML for debugging if needed
-        with open('debug_page.html', 'w', encoding='utf-8') as f:
-            f.write(soup.prettify())
-        print("✓ Saved debug HTML to debug_page.html")
+        if debug:
+            write_debug_page(soup)
         
         teams_data = []
         
@@ -172,7 +202,7 @@ def scrape_bracket_matrix():
             return df
         else:
             print("\n❌ No team data could be extracted from any method")
-            print("\n🔍 Saved page HTML to 'debug_page.html' for manual inspection")
+            write_debug_page(soup)
             return None
             
     except requests.RequestException as e:
@@ -184,7 +214,7 @@ def scrape_bracket_matrix():
         traceback.print_exc()
         return None
 
-def save_seed_data(df, output_format='both'):
+def save_seed_data(df, season, out_dir, output_format='both'):
     """
     Save seed data to CSV and/or JSON
     """
@@ -199,18 +229,19 @@ def save_seed_data(df, output_format='both'):
         metadata = {
             'updated': timestamp,
             'source': 'bracketmatrix.com',
+            'season': season,
             'teams_count': len(df)
         }
         
         # Save as CSV
         if output_format in ['csv', 'both']:
-            csv_file = 'projected_seeds_2026.csv'
+            csv_file = os.path.join(out_dir, f'projected_seeds_{season}.csv')
             df.to_csv(csv_file, index=False)
             print(f"✓ Saved CSV: {csv_file}")
         
         # Save as JSON
         if output_format in ['json', 'both']:
-            json_file = 'projected_seeds_2026.json'
+            json_file = os.path.join(out_dir, f'projected_seeds_{season}.json')
             
             # Convert to list of dicts
             teams_list = df.to_dict('records')
@@ -238,17 +269,27 @@ def save_seed_data(df, output_format='both'):
 
 def main():
     """Main execution"""
+    parser = argparse.ArgumentParser(description="Scrape Bracket Matrix seed projections")
+    parser.add_argument("--season", type=int, default=default_season(),
+                        help="Season year, e.g. 2027 for the 2026-27 season")
+    parser.add_argument("--out-dir", default=os.path.join("public", "data"),
+                        help="Directory for output files (default: public/data)")
+    parser.add_argument("--debug", action="store_true",
+                        help=f"Always write the fetched page to {DEBUG_FILE}")
+    args = parser.parse_args()
+    os.makedirs(args.out_dir, exist_ok=True)
+
     print("=" * 60)
-    print("BRACKET MATRIX SCRAPER - 2026 NCAA Tournament")
+    print(f"BRACKET MATRIX SCRAPER - {args.season} NCAA Tournament")
     print("=" * 60)
     print()
     
     # Scrape data
-    df = scrape_bracket_matrix()
+    df = scrape_bracket_matrix(debug=args.debug)
     
     # Save data
     if df is not None and len(df) > 0:
-        success = save_seed_data(df, output_format='both')
+        success = save_seed_data(df, args.season, args.out_dir, output_format='both')
         
         if success:
             print("\n✅ Scraping completed successfully!")
@@ -258,7 +299,7 @@ def main():
             sys.exit(1)
     else:
         print("\n❌ Scraping failed - no data extracted")
-        print("Check 'debug_page.html' to see what the page looks like")
+        print(f"Check '{DEBUG_FILE}' (if written) to see what the page looks like")
         sys.exit(1)
 
 if __name__ == "__main__":

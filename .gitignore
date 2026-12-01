@@ -1,0 +1,4 @@
+node_modules/
+.env
+debug_page.html
+__pycache__/
